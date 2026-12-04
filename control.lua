@@ -6,7 +6,10 @@
 -- Wire ONE silo (any of them) to a circuit network to read the true station
 -- total; wiring more than one multiplies the reading.
 
-local SILO_NAME = "mbrlp-silo"
+-- One silo entity per station mode, each with its own art.
+local SILO_NAMES = {load = "mbrlp-silo", unload = "mbrlp-silo-unload"}
+local SILO_MODES = {["mbrlp-silo"] = "load", ["mbrlp-silo-unload"] = "unload"}
+local SILO_NAME_LIST = {SILO_NAMES.load, SILO_NAMES.unload}
 local POOL_NAME = "mbrlp-pool"
 local INSERTER_NAME = "mbrlp-invisible-inserter"
 
@@ -25,7 +28,6 @@ local function init_storage()
     storage.stop_to_group = storage.stop_to_group or {}   -- train stop unit_number -> group id
     storage.silo_to_group = storage.silo_to_group or {}   -- silo unit_number -> group id
     storage.silo_inserters = storage.silo_inserters or {} -- silo unit_number -> cybersyn helper inserter
-    storage.silo_sprites = storage.silo_sprites or {}     -- silo unit_number -> {LuaRenderObject}
     storage.gap_styles = storage.gap_styles or {}         -- train stop unit_number -> "compact"|"normal"|"extra"
     storage.ui_count = storage.ui_count or 5
 end
@@ -79,44 +81,28 @@ local function group_for_stop(stop)
 end
 
 -- ---------------------------------------------------------------------------
--- Silo visuals (mode-dependent: silo above the wagon / grate under it)
+-- Silo entities (mode-dependent: hopper above the wagon / grate under it)
 -- ---------------------------------------------------------------------------
 
-local function destroy_silo_sprites(unit_number)
-    local sprites = storage.silo_sprites[unit_number]
-    if sprites then
-        for _, obj in pairs(sprites) do
-            if obj.valid then obj.destroy() end
+-- Silos face along their track, which picks the vertical or horizontal art.
+local function silo_direction(group)
+    return group.vertical and defines.direction.north or defines.direction.east
+end
+
+-- Replace a silo by the silo entity of another mode, keeping its circuit
+-- wires. The caller re-attaches the returned silo.
+local function replace_silo(silo, name, direction)
+    local new = silo.surface.create_entity{
+        name = name, position = silo.position, direction = direction, force = silo.force
+    }
+    for id, connector in pairs(silo.get_wire_connectors(false)) do
+        local new_connector = new.get_wire_connector(id, true)
+        for _, connection in pairs(connector.connections) do
+            new_connector.connect_to(connection.target, false, connection.origin)
         end
     end
-    storage.silo_sprites[unit_number] = nil
-end
-
-local function redraw_silo(group, silo)
-    destroy_silo_sprites(silo.unit_number)
-    local sprites = {}
-    if group.mode == "unload" then
-        sprites[1] = rendering.draw_sprite{
-            sprite = group.vertical and "mbrlp-unloader-vertical" or "mbrlp-unloader-horizontal",
-            target = silo,
-            surface = silo.surface,
-            render_layer = "ground-patch-higher2" -- covers the ties, under the rail metal
-        }
-    else
-        sprites[1] = rendering.draw_sprite{
-            sprite = group.vertical and "mbrlp-loader-vertical" or "mbrlp-loader-horizontal",
-            target = silo,
-            surface = silo.surface,
-            render_layer = "higher-object-above" -- hopper structure straddles the wagon
-        }
-    end
-    storage.silo_sprites[silo.unit_number] = sprites
-end
-
-local function redraw_group(group)
-    for _, silo in pairs(group.silos) do
-        if silo.valid then redraw_silo(group, silo) end
-    end
+    silo.destroy()
+    return new
 end
 
 -- ---------------------------------------------------------------------------
@@ -133,12 +119,18 @@ local function attach_silo(silo, group)
             or rail.direction == defines.direction.south
     end
 
+    local name, direction = SILO_NAMES[group.mode], silo_direction(group)
+    if silo.name ~= name then
+        silo = replace_silo(silo, name, direction)
+    elseif silo.direction ~= direction then
+        silo.direction = direction
+    end
+
     silo.proxy_target_entity = group.pool
     silo.proxy_target_inventory = defines.inventory.chest
     group.silos[silo.unit_number] = silo
     storage.silo_to_group[silo.unit_number] = group.id
     update_pool_bar(group)
-    redraw_silo(group, silo)
 
     if remote.interfaces["cybersyn"] or remote.interfaces["cybersyn2"] then
         local inserter = silo.surface.create_entity{
@@ -155,7 +147,6 @@ local function attach_silo(silo, group)
 end
 
 local function forget_silo(unit_number)
-    destroy_silo_sprites(unit_number)
     local inserter = storage.silo_inserters[unit_number]
     if inserter and inserter.valid then inserter.destroy{raise_destroy = true} end
     storage.silo_inserters[unit_number] = nil
@@ -209,11 +200,29 @@ local function remove_all_silos(group)
     end
 end
 
+-- Switch a station's mode: every silo that is not the mode's entity facing
+-- along the track is replaced.
+local function set_group_mode(group, mode)
+    group.mode = mode
+    local name, direction = SILO_NAMES[mode], silo_direction(group)
+    local silos = {}
+    for unit_number, silo in pairs(group.silos) do
+        if silo.valid and (silo.name ~= name or silo.direction ~= direction) then
+            forget_silo(unit_number)
+            group.silos[unit_number] = nil
+            silos[#silos + 1] = silo
+        end
+    end
+    for _, silo in pairs(silos) do
+        attach_silo(silo, group)
+    end
+end
+
 local function clear_silo_ghosts(stop)
     local radius = 93
     local ghosts = stop.surface.find_entities_filtered{
         name = "entity-ghost",
-        ghost_name = SILO_NAME,
+        ghost_name = SILO_NAME_LIST,
         area = {
             {stop.position.x - radius, stop.position.y - radius},
             {stop.position.x + radius, stop.position.y + radius}
@@ -298,7 +307,7 @@ local function has_rail(surface, position)
 end
 
 local function is_silo_ghost(entity)
-    return entity.name == "entity-ghost" and entity.ghost_name == SILO_NAME
+    return entity.name == "entity-ghost" and SILO_MODES[entity.ghost_name] ~= nil
 end
 
 -- Silo ghosts waiting to be revived, by unit number. Created on first use
@@ -308,7 +317,7 @@ local function silo_ghosts()
     if not storage.silo_ghosts then
         storage.silo_ghosts = {}
         for _, surface in pairs(game.surfaces) do
-            for _, ghost in pairs(surface.find_entities_filtered{name = "entity-ghost", ghost_name = SILO_NAME}) do
+            for _, ghost in pairs(surface.find_entities_filtered{name = "entity-ghost", ghost_name = SILO_NAME_LIST}) do
                 storage.silo_ghosts[ghost.unit_number] = ghost
             end
         end
@@ -343,9 +352,14 @@ script.on_configuration_changed(function()
     for _, inserter in pairs(storage.silo_inserters) do
         if inserter.valid then inserter.disabled_by_script = true end
     end
-    -- pick up changed sprites and render layers on existing stations
+    -- Older versions drew the silo art by script on a single silo entity;
+    -- drop the drawings and give each silo its mode's entity and direction.
+    if storage.silo_sprites then
+        rendering.clear(script.mod_name)
+        storage.silo_sprites = nil
+    end
     for _, group in pairs(storage.groups) do
-        redraw_group(group)
+        set_group_mode(group, group.mode)
     end
 end)
 
@@ -607,14 +621,16 @@ local function rebuild_silos(stop, count)
         local kind = classify_position(stop.surface, position)
         if kind == "free" then
             local silo = stop.surface.create_entity{
-                name = SILO_NAME, position = position, force = stop.force
+                name = SILO_NAMES[group.mode], position = position,
+                direction = silo_direction(group), force = stop.force
             }
             attach_silo(silo, group)
             placed = placed + 1
         else
             local ghost = stop.surface.create_entity{
-                name = "entity-ghost", inner_name = SILO_NAME,
-                position = position, force = stop.force, expires = false
+                name = "entity-ghost", inner_name = SILO_NAMES[group.mode],
+                position = position, direction = silo_direction(group),
+                force = stop.force, expires = false
             }
             if ghost then track_ghost(ghost) end
             ghosts = ghosts + 1
@@ -632,13 +648,17 @@ end
 
 -- Silos only exist as part of a station: a built silo joins the stop on
 -- whose track it sits, and one without such a stop is removed again.
+-- The first silo of a station sets its mode (a blueprint carries unloading
+-- silos for an unloading station); later silos take the station's mode.
 local function auto_attach(silo)
     local stop = stop_for_silo(silo)
     if not stop then
         silo.destroy()
         return
     end
-    attach_silo(silo, group_for_stop(stop))
+    local group = group_for_stop(stop)
+    if not next(group.silos) then group.mode = SILO_MODES[silo.name] end
+    attach_silo(silo, group)
     -- the station panel refreshes after placing silos; do the same here
     cybersyn_refresh(stop)
 end
@@ -650,7 +670,7 @@ local BLOCKED_TYPES = {["heat-pipe"] = true, ["land-mine"] = true}
 
 local function overlaps_silo(entity)
     return entity.surface.count_entities_filtered{
-        name = SILO_NAME, area = entity.bounding_box, limit = 1
+        name = SILO_NAME_LIST, area = entity.bounding_box, limit = 1
     } > 0
 end
 
@@ -678,7 +698,7 @@ script.on_event({
 }, function(event)
     local entity = event.entity
     if not (entity and entity.valid) then return end
-    if entity.name == SILO_NAME then
+    if SILO_MODES[entity.name] then
         auto_attach(entity)
     elseif is_silo_ghost(entity) then
         track_ghost(entity)
@@ -695,7 +715,7 @@ script.on_event({
     defines.events.on_robot_mined_entity
 }, function(event)
     local entity = event.entity
-    if entity.name == SILO_NAME then
+    if SILO_MODES[entity.name] then
         detach_silo(entity.unit_number)
     elseif entity.type == "train-stop" then
         local group_id = storage.stop_to_group[entity.unit_number]
@@ -703,6 +723,41 @@ script.on_event({
         local group = group_id and storage.groups[group_id]
         if group then group.stop = nil end
     end
+end)
+
+-- A silo's direction follows its track; undo manual rotation.
+script.on_event(defines.events.on_player_rotated_entity, function(event)
+    local silo = event.entity
+    if not (silo.valid and SILO_MODES[silo.name]) then return end
+    local group_id = storage.silo_to_group[silo.unit_number]
+    local group = group_id and storage.groups[group_id]
+    if group then silo.direction = silo_direction(group) end
+end)
+
+-- ---------------------------------------------------------------------------
+-- Copy-paste
+-- ---------------------------------------------------------------------------
+
+-- Copying train stop settings also copies the bulk loader mode and the
+-- locomotive gap used by the station panel.
+script.on_event(defines.events.on_entity_settings_pasted, function(event)
+    local source, destination = event.source, event.destination
+    if not (source.valid and destination.valid
+            and source.type == "train-stop" and destination.type == "train-stop") then
+        return
+    end
+    storage.gap_styles[destination.unit_number] = storage.gap_styles[source.unit_number]
+
+    local source_id = storage.stop_to_group[source.unit_number]
+    local source_group = source_id and storage.groups[source_id]
+    local mode = source_group and source_group.mode or "load"
+    local destination_id = storage.stop_to_group[destination.unit_number]
+    local group = destination_id and storage.groups[destination_id]
+    if not (group and group.pool.valid) then
+        if mode == "load" then return end -- a station without a group loads
+        group = group_for_stop(destination)
+    end
+    if group.mode ~= mode then set_group_mode(group, mode) end
 end)
 
 -- ---------------------------------------------------------------------------
@@ -811,8 +866,7 @@ script.on_event(defines.events.on_gui_switch_state_changed, function(event)
     if not stop then return end
 
     local group = group_for_stop(stop)
-    group.mode = element.switch_state == "right" and "unload" or "load"
-    redraw_group(group)
+    set_group_mode(group, element.switch_state == "right" and "unload" or "load")
     if not pool_inventory(group).is_empty() then
         player.print("Note: the shared pool still contains items; they now follow the new mode.")
     end

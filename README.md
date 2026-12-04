@@ -22,6 +22,13 @@ Requires **Factorio ≥ 2.1.0**.
 3. Loading stations show a hopper structure over each wagon; unloading
    stations show a tipper grate beneath the track.
 
+### Blueprints
+
+Stations can be copied with blueprints, including their mode and circuit
+wires. Silos need no items: their ghosts turn into silos once the train stop
+is built. Pasting a train stop's settings onto another stop also copies the
+station mode.
+
 ### Circuit network / Cybersyn
 
 Wire **exactly one** silo (any of them) to your circuit network or Cybersyn
@@ -70,6 +77,8 @@ timeout of at least 1 second.
   frame, and their baked shadow is lighter and soft-edged. The vertical
   loader also gets the horizontal one's ribbed front panel over the top of
   its track opening.
+  The silo icon (`graphics/icon-silo.png`) is the vertical loader image,
+  cropped and scaled down to 64 × 64.
 
 ## Development
 
