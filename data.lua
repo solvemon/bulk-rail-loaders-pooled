@@ -15,6 +15,9 @@ local silo = {
     minable = {mining_time = 1, result = "mbrlp-silo", count = 0},
     max_health = 350,
     collision_box = {{-1.8, -1.8}, {1.8, 1.8}},
+    -- Silos sit on the track: collide with buildings (is_object), belts
+    -- (transport_belt) and characters, but not with rails or trains.
+    collision_mask = {layers = {is_object = true, transport_belt = true, player = true}},
     selection_box = {{-1.85, -1.85}, {1.85, 1.85}},
     draw_inventory_content = true,
     circuit_wire_max_distance = 9,

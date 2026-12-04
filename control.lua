@@ -547,6 +547,33 @@ local function auto_attach(silo)
     attach_silo(silo, group)
 end
 
+-- Heat pipes and land mines only use collision layers that rails use too, so
+-- the silo's collision mask can't keep them off a silo without also keeping
+-- rails off. Undo them by script instead.
+local BLOCKED_TYPES = {["heat-pipe"] = true, ["land-mine"] = true}
+
+local function overlaps_silo(entity)
+    return entity.surface.count_entities_filtered{
+        name = SILO_NAME, area = entity.bounding_box, limit = 1
+    } > 0
+end
+
+local function undo_build(entity, event)
+    local player = event.player_index and game.get_player(event.player_index)
+    if player then
+        player.create_local_flying_text{text = "Can't build over a bulk loader silo", create_at_cursor = true}
+    end
+    if entity.name == "entity-ghost" then
+        entity.destroy()
+    elseif player then
+        player.mine_entity(entity, true)
+    elseif event.robot and event.robot.valid then
+        entity.mine{inventory = event.robot.get_inventory(defines.inventory.robot_cargo), force = true}
+    else
+        entity.destroy()
+    end
+end
+
 script.on_event({
     defines.events.on_built_entity,
     defines.events.on_robot_built_entity,
@@ -554,8 +581,13 @@ script.on_event({
     defines.events.script_raised_revive
 }, function(event)
     local entity = event.entity
-    if entity and entity.valid and entity.name == SILO_NAME then
+    if not (entity and entity.valid) then return end
+    if entity.name == SILO_NAME then
         auto_attach(entity)
+    elseif (BLOCKED_TYPES[entity.type]
+            or (entity.name == "entity-ghost" and BLOCKED_TYPES[entity.ghost_type]))
+            and overlaps_silo(entity) then
+        undo_build(entity, event)
     end
 end)
 
