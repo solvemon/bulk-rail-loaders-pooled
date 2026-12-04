@@ -639,6 +639,8 @@ local function auto_attach(silo)
         return
     end
     attach_silo(silo, group_for_stop(stop))
+    -- the station panel refreshes after placing silos; do the same here
+    cybersyn_refresh(stop)
 end
 
 -- Heat pipes and land mines only use collision layers that rails use too, so
