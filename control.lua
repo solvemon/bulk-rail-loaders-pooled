@@ -406,12 +406,14 @@ local function resolve_manifest(train)
     return manifest
 end
 
--- The manifest is resolved once per visit and cached on the group.
+-- The manifest is resolved once per visit and cached on the group. Cybersyn 2
+-- routes trains over a temporary stop on the station's rail, where the train
+-- has no station yet and nothing may load; that result must not be cached.
 local function manifest_for(group, train)
     local target = group.target
     if not target or target.train_id ~= train.id then
         target = {train_id = train.id, manifest = resolve_manifest(train)}
-        group.target = target
+        if train.station then group.target = target end
     end
     return target.manifest
 end
