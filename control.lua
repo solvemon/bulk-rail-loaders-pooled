@@ -73,13 +73,6 @@ local function create_group(surface, position, force, stop)
     return group
 end
 
-local function group_for_stop(stop)
-    local group_id = storage.stop_to_group[stop.unit_number]
-    local group = group_id and storage.groups[group_id]
-    if group and group.pool.valid then return group end
-    return create_group(stop.surface, stop.position, stop.force, stop)
-end
-
 -- ---------------------------------------------------------------------------
 -- Silo entities (mode-dependent: hopper above the wagon / grate under it)
 -- ---------------------------------------------------------------------------
@@ -279,6 +272,35 @@ local function stop_for_silo(silo)
     return best
 end
 
+-- Silos outlive their stop, so a stop built on the track of silos that lost
+-- theirs takes over their group, pool and contents included.
+local function adopt_orphaned_group(stop)
+    for id, group in pairs(storage.groups) do
+        if group.pool.valid and not (group.stop and group.stop.valid) then
+            for _, silo in pairs(group.silos) do
+                if silo.valid and stop_for_silo(silo) == stop then
+                    group.stop = stop
+                    group.target = nil
+                    storage.stop_to_group[stop.unit_number] = id
+                    return group
+                end
+            end
+        end
+    end
+end
+
+local function existing_group(stop)
+    local group_id = storage.stop_to_group[stop.unit_number]
+    local group = group_id and storage.groups[group_id]
+    if group and group.pool.valid then return group end
+    return adopt_orphaned_group(stop)
+end
+
+local function group_for_stop(stop)
+    return existing_group(stop)
+        or create_group(stop.surface, stop.position, stop.force, stop)
+end
+
 -- Whether a train stop ghost waits on the track of this silo ghost, as when
 -- a whole station is pasted from a blueprint.
 local function has_stop_ghost(ghost)
@@ -360,6 +382,12 @@ script.on_configuration_changed(function()
     end
     for _, group in pairs(storage.groups) do
         set_group_mode(group, group.mode)
+        -- Older versions did not reconnect silos to a rebuilt stop.
+        if not (group.stop and group.stop.valid) then
+            local _, silo = next(group.silos)
+            local stop = silo and silo.valid and stop_for_silo(silo)
+            if stop then existing_group(stop) end
+        end
     end
 end)
 
@@ -704,6 +732,8 @@ script.on_event({
         auto_attach(entity)
     elseif is_silo_ghost(entity) then
         track_ghost(entity)
+    elseif entity.type == "train-stop" then
+        existing_group(entity)
     elseif (BLOCKED_TYPES[entity.type]
             or (entity.name == "entity-ghost" and BLOCKED_TYPES[entity.ghost_type]))
             and overlaps_silo(entity) then
